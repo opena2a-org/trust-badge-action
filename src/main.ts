@@ -4,8 +4,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { TrustLookupResponse, fetchBadgeText, lookupTrust, trustLookupUrl } from './registry';
 import { updateBadge } from './readme';
-import { detectPackageName } from './detect';
+import { MAX_PACKAGE_NAME_LENGTH, detectPackageName, isPackageName } from './detect';
 import { TrustBadge, badgeMarkdown, resolveBadge } from './badge';
+import { quotable, singleLine } from './text';
 import { VERSION } from './version';
 
 // The inputs action.yml declares, in its order.
@@ -29,7 +30,7 @@ export async function run(): Promise<void> {
 
     // Read inputs
     const readmePath = core.getInput('readme-path') || 'README.md';
-    const packageNameInput = core.getInput('package-name');
+    const packageNameInput = packageNameInputValue();
     const packageSource = core.getInput('package-source') || 'npm';
     const registryUrl = registryBaseUrl(core.getInput('registry-url') || 'https://api.oa2a.org');
     // Read before step 1, so a value outside the accepted set fails the run before the lookup
@@ -39,7 +40,7 @@ export async function run(): Promise<void> {
     // Step 1: Detect package name
     const packageName = packageNameInput || detectPackageName();
     if (packageName && !packageNameInput) {
-      core.info(`Detected package name: ${packageName}`);
+      logLine(`Detected package name: ${packageName}`);
     }
     if (!packageName) {
       core.info(
@@ -49,19 +50,19 @@ export async function run(): Promise<void> {
       return;
     }
 
-    core.info(`Looking up trust profile for: ${packageName} (${packageSource})`);
+    logLine(`Looking up trust profile for: ${packageName} (${packageSource})`);
 
     // Step 2: Lookup trust
     const trustData = await lookupTrust(registryUrl, packageName, packageSource);
     if (!trustData) {
-      core.info(
+      logLine(
         `No trust profile found for ${packageName}. Your package may not have been indexed yet.`
       );
       core.setOutput('updated', 'false');
       return;
     }
 
-    core.info(
+    logLine(
       `Found trust profile: score=${displayScore(trustData.trustScore)}, level=${trustData.trustLevel}`
     );
 
@@ -189,12 +190,23 @@ async function checkBadgeImage(
   );
 }
 
-// Text from the registry as the log quotes it: no control or format character and no line or
-// paragraph separator, cut to 80 characters.
-function quotable(text: string): string {
-  return Array.from(text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ''))
-    .slice(0, 80)
-    .join('');
+// Logs a line that carries a value from outside the source: a manifest, an input, the registry or
+// GitHub. core.info writes its text as it is given, so the line is logged without the characters
+// that would end it early or change how it reads.
+function logLine(line: string): void {
+  core.info(singleLine(line));
+}
+
+// The package-name input, or '' when it is not set and the name is to be detected. A value that is
+// not a package name fails the run here, before the lookup is tried.
+function packageNameInputValue(): string {
+  const value = core.getInput('package-name');
+  if (value !== '' && !isPackageName(value)) {
+    throw new Error(
+      `Input package-name is "${quotable(value)}"; accepted value: a one-line name of at most ${MAX_PACKAGE_NAME_LENGTH} characters, with no control or format character.`
+    );
+  }
+  return value;
 }
 
 // The values core.getBooleanInput accepts
@@ -204,8 +216,7 @@ const FALSE_VALUES = ['false', 'False', 'FALSE'];
 // A boolean input, read as core.getBooleanInput reads it, except that an empty value gives
 // defaultValue, the default action.yml declares: outside a runner no action.yml default is applied,
 // so an input that is not set reads as ''. Any other value fails the run and names the input. The
-// value comes from the workflow, so the error quotes at most 80 characters of it, with no control
-// character.
+// value comes from the workflow, so the error quotes at most 80 characters of it, on one line.
 function booleanInput(name: string, defaultValue: boolean): boolean {
   const value = core.getInput(name);
   if (value === '') {
@@ -217,9 +228,8 @@ function booleanInput(name: string, defaultValue: boolean): boolean {
   if (FALSE_VALUES.includes(value)) {
     return false;
   }
-  const shown = Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/g, '')).slice(0, 80).join('');
   throw new Error(
-    `Input ${name} is "${shown}"; accepted values: ${[...TRUE_VALUES, ...FALSE_VALUES].join(', ')}.`
+    `Input ${name} is "${quotable(value)}"; accepted values: ${[...TRUE_VALUES, ...FALSE_VALUES].join(', ')}.`
   );
 }
 
@@ -368,7 +378,7 @@ async function createPullRequest(
 
     if (existingPrs.length > 0) {
       const existingPr = existingPrs[0];
-      core.info(`Existing PR updated: ${existingPr.html_url}`);
+      logLine(`Existing PR updated: ${existingPr.html_url}`);
       if (autoMerge) {
         await tryAutoMerge(octokit, owner, repo, existingPr.number, existingPr.html_url);
       }
@@ -400,7 +410,7 @@ async function createPullRequest(
       ].join('\n'),
     });
 
-    core.info(`Pull request into ${baseBranch} created: ${pr.html_url}`);
+    logLine(`Pull request into ${baseBranch} created: ${pr.html_url}`);
 
     if (autoMerge) {
       await tryAutoMerge(octokit, owner, repo, pr.number, pr.html_url);
@@ -430,7 +440,7 @@ async function tryAutoMerge(
       pull_number: prNumber,
       merge_method: 'squash',
     });
-    core.info(`PR #${prNumber} merged automatically.`);
+    logLine(`PR #${prNumber} merged automatically.`);
   } catch (mergeError) {
     // Immediate merge failed -- try enabling GitHub auto-merge (requires the feature to be enabled on the repo)
     try {
@@ -456,10 +466,10 @@ async function tryAutoMerge(
         }`,
         { pullRequestId: prData.node_id }
       );
-      core.info(`Auto-merge enabled on PR #${prNumber}. It will merge once requirements are met.`);
+      logLine(`Auto-merge enabled on PR #${prNumber}. It will merge once requirements are met.`);
     } catch (autoMergeError) {
       const message = autoMergeError instanceof Error ? autoMergeError.message : String(autoMergeError);
-      core.info(
+      logLine(
         `PR created but auto-merge not available (branch protection may require reviews). PR: ${prUrl} -- ${message}`
       );
     }
@@ -504,7 +514,7 @@ async function commitDirectly(
       sha: fileSha,
     });
 
-    core.info(`Changes committed directly to branch ${branch}.`);
+    logLine(`Changes committed directly to branch ${branch}.`);
   } catch (error) {
     // Rethrown, a refused write fails the run before run() sets any output
     const message = error instanceof Error ? error.message : String(error);

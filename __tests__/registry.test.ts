@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import * as path from 'path';
-import { fetchBadgeText, lookupTrust, TrustLookupResponse, trustQuery } from '../src/registry';
+import { fetchBadgeText, lookupTrust, TRUST_LEVELS, TrustLookupResponse, trustQuery } from '../src/registry';
 
 // Save original fetch
 const originalFetch = global.fetch;
@@ -125,6 +125,45 @@ describe('lookupTrust', () => {
       global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify(profile), { status: 200 }));
 
       await expect(lookupTrust('https://api.oa2a.org', 'hackmyagent', 'npm')).resolves.toEqual(profile);
+    });
+
+    it('lists the six levels', () => {
+      expect(TRUST_LEVELS).toEqual(['discovered', 'scanned', 'claimed', 'verified', 'certified', 'blocked']);
+    });
+
+    it.each(['discovered', 'scanned', 'claimed', 'verified', 'certified', 'blocked'])(
+      'accepts the level %s',
+      async (trustLevel) => {
+        const profile = { agentId: 'e3b58711-0f97-441c-8a83-4b1b5342a39f', trustScore: 0.5, trustLevel };
+        global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify(profile), { status: 200 }));
+
+        await expect(lookupTrust('https://api.oa2a.org', 'stub-pkg', 'npm')).resolves.toEqual(profile);
+      }
+    );
+
+    it.each([
+      ['another word', 'trusted', 'trusted'],
+      ['a level in another letter case', 'Verified', 'Verified'],
+      ['a level with a space after it', 'verified ', 'verified '],
+      ['the empty string', '', ''],
+      ['a text of several lines', 'verified\r\nsecond\u2028third\u0007\u202e', 'verifiedsecondthird'],
+      ['a long text', `a\n${'b'.repeat(500)}`, `a${'b'.repeat(79)}`],
+    ])('refuses %s as trustLevel, naming the field and the six levels', async (_label, trustLevel, shown) => {
+      const body = { agentId: 'e3b58711-0f97-441c-8a83-4b1b5342a39f', trustScore: 0.5, trustLevel };
+      global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+
+      const error: Error = await lookupTrust('https://api.oa2a.org', 'stub-pkg', 'npm', { retryDelayMs: 0 }).then(
+        () => {
+          throw new Error('the lookup accepted the answer');
+        },
+        (reason) => reason
+      );
+      expect(error.message).toBe(
+        `Registry at https://api.oa2a.org returned status 200 with a JSON body that is not a trust profile: "trustLevel" is "${shown}"; accepted levels: discovered, scanned, claimed, verified, certified, blocked.`
+      );
+      expect(shown.length).toBeLessThanOrEqual(80);
+      expect(error.message).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
   });
 

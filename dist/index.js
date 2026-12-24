@@ -32283,71 +32283,65 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MAX_PACKAGE_NAME_LENGTH = void 0;
+exports.isPackageName = isPackageName;
 exports.detectPackageName = detectPackageName;
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const text_1 = __nccwpck_require__(8992);
+// The longest package name that is looked up, in characters. It is the longest name the npm registry
+// accepts, and the action holds a name from any other source to it as well.
+exports.MAX_PACKAGE_NAME_LENGTH = 214;
+/**
+ * Whether a value from a manifest or an input is used as a package name: a string that is not
+ * empty or only whitespace, is at most MAX_PACKAGE_NAME_LENGTH characters long, and holds no
+ * control character, format character, line separator or paragraph separator.
+ */
+function isPackageName(value) {
+    return (typeof value === 'string' &&
+        value.trim() !== '' &&
+        Array.from(value).length <= exports.MAX_PACKAGE_NAME_LENGTH &&
+        (0, text_1.singleLine)(value) === value);
+}
+// The manifests a package name is read from, in the order they are tried, and how the name is read
+// from the text of each. What a reader returns is not yet known to be a name.
+const MANIFESTS = [
+    // npm
+    ['package.json', (content) => JSON.parse(content).name],
+    // Python - PEP 621
+    [
+        'pyproject.toml',
+        (content) => pyprojectTableName(content, 'project') ?? pyprojectTableName(content, 'tool.poetry'),
+    ],
+    // Python - legacy
+    ['setup.py', (content) => content.match(/name\s*=\s*['"]([^'"]+)['"]/)?.[1]],
+    // Python - setuptools declarative. The value runs to the end of its line, a line or paragraph
+    // separator included, so that a name holding one is passed over and not cut short.
+    ['setup.cfg', (content) => content.match(/^\s*name\s*=\s*([^\r\n]+)$/m)?.[1].trim()],
+];
 /**
  * Detect the package name from common manifest files in the given directory.
- * Checks package.json, pyproject.toml, setup.py, and setup.cfg.
+ * Checks package.json, pyproject.toml, setup.py, and setup.cfg. A manifest that cannot be read, or
+ * whose name isPackageName refuses, names no package, and the next one is tried.
  *
  * @param dir - The directory to search in (defaults to process.cwd())
  * @returns The detected package name, or null if none found.
  */
 function detectPackageName(dir) {
     const baseDir = dir || process.cwd();
-    // Try package.json (npm)
-    const packageJsonPath = path.join(baseDir, 'package.json');
-    if (fs.existsSync(packageJsonPath)) {
-        try {
-            const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
-            if (pkg.name) {
-                return pkg.name;
-            }
+    for (const [file, readName] of MANIFESTS) {
+        const manifestPath = path.join(baseDir, file);
+        if (!fs.existsSync(manifestPath)) {
+            continue;
         }
-        catch {
-            // Malformed package.json -- skip
-        }
-    }
-    // Try pyproject.toml (Python - PEP 621)
-    const pyprojectPath = path.join(baseDir, 'pyproject.toml');
-    if (fs.existsSync(pyprojectPath)) {
         try {
-            const content = fs.readFileSync(pyprojectPath, 'utf-8');
-            const name = pyprojectTableName(content, 'project') ?? pyprojectTableName(content, 'tool.poetry');
-            if (name) {
+            const name = readName(fs.readFileSync(manifestPath, 'utf-8'));
+            if (isPackageName(name)) {
                 return name;
             }
         }
         catch {
-            // Malformed pyproject.toml -- skip
-        }
-    }
-    // Try setup.py (Python - legacy)
-    const setupPyPath = path.join(baseDir, 'setup.py');
-    if (fs.existsSync(setupPyPath)) {
-        try {
-            const content = fs.readFileSync(setupPyPath, 'utf-8');
-            const nameMatch = content.match(/name\s*=\s*['"]([^'"]+)['"]/);
-            if (nameMatch) {
-                return nameMatch[1];
-            }
-        }
-        catch {
-            // Malformed setup.py -- skip
-        }
-    }
-    // Try setup.cfg (Python - setuptools declarative)
-    const setupCfgPath = path.join(baseDir, 'setup.cfg');
-    if (fs.existsSync(setupCfgPath)) {
-        try {
-            const content = fs.readFileSync(setupCfgPath, 'utf-8');
-            const nameMatch = content.match(/^\s*name\s*=\s*(.+)$/m);
-            if (nameMatch) {
-                return nameMatch[1].trim();
-            }
-        }
-        catch {
-            // Malformed setup.cfg -- skip
+            // Malformed manifest -- skip
         }
     }
     return null;
@@ -32515,6 +32509,7 @@ const registry_1 = __nccwpck_require__(2976);
 const readme_1 = __nccwpck_require__(7553);
 const detect_1 = __nccwpck_require__(1052);
 const badge_1 = __nccwpck_require__(3120);
+const text_1 = __nccwpck_require__(8992);
 const version_1 = __nccwpck_require__(311);
 // The inputs action.yml declares, in its order.
 exports.INPUT_NAMES = [
@@ -32535,7 +32530,7 @@ async function run() {
         logOutsideRunner();
         // Read inputs
         const readmePath = core.getInput('readme-path') || 'README.md';
-        const packageNameInput = core.getInput('package-name');
+        const packageNameInput = packageNameInputValue();
         const packageSource = core.getInput('package-source') || 'npm';
         const registryUrl = registryBaseUrl(core.getInput('registry-url') || 'https://api.oa2a.org');
         // Read before step 1, so a value outside the accepted set fails the run before the lookup
@@ -32544,22 +32539,22 @@ async function run() {
         // Step 1: Detect package name
         const packageName = packageNameInput || (0, detect_1.detectPackageName)();
         if (packageName && !packageNameInput) {
-            core.info(`Detected package name: ${packageName}`);
+            logLine(`Detected package name: ${packageName}`);
         }
         if (!packageName) {
             core.info('Could not detect package name. Provide the package-name input or ensure package.json, pyproject.toml, setup.py or setup.cfg names the package.');
             core.setOutput('updated', 'false');
             return;
         }
-        core.info(`Looking up trust profile for: ${packageName} (${packageSource})`);
+        logLine(`Looking up trust profile for: ${packageName} (${packageSource})`);
         // Step 2: Lookup trust
         const trustData = await (0, registry_1.lookupTrust)(registryUrl, packageName, packageSource);
         if (!trustData) {
-            core.info(`No trust profile found for ${packageName}. Your package may not have been indexed yet.`);
+            logLine(`No trust profile found for ${packageName}. Your package may not have been indexed yet.`);
             core.setOutput('updated', 'false');
             return;
         }
-        core.info(`Found trust profile: score=${displayScore(trustData.trustScore)}, level=${trustData.trustLevel}`);
+        logLine(`Found trust profile: score=${displayScore(trustData.trustScore)}, level=${trustData.trustLevel}`);
         // Step 3: Generate badge markdown, and stop unless the image shows what the lookup returned
         const badge = (0, badge_1.resolveBadge)(registryUrl, packageName, packageSource, trustData);
         await checkBadgeImage(badge, trustData, packageName, (0, registry_1.trustLookupUrl)(registryUrl, packageName, packageSource));
@@ -32651,15 +32646,23 @@ async function checkBadgeImage(badge, trustData, packageName, lookupUrl) {
         shown[2] === trustData.trustLevel) {
         return;
     }
-    const imageVerdict = title === undefined ? 'carries no title' : `reads "${quotable(title)}"`;
+    const imageVerdict = title === undefined ? 'carries no title' : `reads "${(0, text_1.quotable)(title)}"`;
     throw new Error(`The registry's badge image for ${packageName} ${imageVerdict} (${badge.imageUrl}) while ${lookupVerdict}. ${notWritten}`);
 }
-// Text from the registry as the log quotes it: no control or format character and no line or
-// paragraph separator, cut to 80 characters.
-function quotable(text) {
-    return Array.from(text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ''))
-        .slice(0, 80)
-        .join('');
+// Logs a line that carries a value from outside the source: a manifest, an input, the registry or
+// GitHub. core.info writes its text as it is given, so the line is logged without the characters
+// that would end it early or change how it reads.
+function logLine(line) {
+    core.info((0, text_1.singleLine)(line));
+}
+// The package-name input, or '' when it is not set and the name is to be detected. A value that is
+// not a package name fails the run here, before the lookup is tried.
+function packageNameInputValue() {
+    const value = core.getInput('package-name');
+    if (value !== '' && !(0, detect_1.isPackageName)(value)) {
+        throw new Error(`Input package-name is "${(0, text_1.quotable)(value)}"; accepted value: a one-line name of at most ${detect_1.MAX_PACKAGE_NAME_LENGTH} characters, with no control or format character.`);
+    }
+    return value;
 }
 // The values core.getBooleanInput accepts
 const TRUE_VALUES = ['true', 'True', 'TRUE'];
@@ -32667,8 +32670,7 @@ const FALSE_VALUES = ['false', 'False', 'FALSE'];
 // A boolean input, read as core.getBooleanInput reads it, except that an empty value gives
 // defaultValue, the default action.yml declares: outside a runner no action.yml default is applied,
 // so an input that is not set reads as ''. Any other value fails the run and names the input. The
-// value comes from the workflow, so the error quotes at most 80 characters of it, with no control
-// character.
+// value comes from the workflow, so the error quotes at most 80 characters of it, on one line.
 function booleanInput(name, defaultValue) {
     const value = core.getInput(name);
     if (value === '') {
@@ -32680,8 +32682,7 @@ function booleanInput(name, defaultValue) {
     if (FALSE_VALUES.includes(value)) {
         return false;
     }
-    const shown = Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/g, '')).slice(0, 80).join('');
-    throw new Error(`Input ${name} is "${shown}"; accepted values: ${[...TRUE_VALUES, ...FALSE_VALUES].join(', ')}.`);
+    throw new Error(`Input ${name} is "${(0, text_1.quotable)(value)}"; accepted values: ${[...TRUE_VALUES, ...FALSE_VALUES].join(', ')}.`);
 }
 // Outside a runner, where GITHUB_ACTIONS is not "true", the log starts with the version and the
 // environment variables the inputs are read from.
@@ -32808,7 +32809,7 @@ async function createPullRequest(token, repoPath, content, trustData, badge, aut
         });
         if (existingPrs.length > 0) {
             const existingPr = existingPrs[0];
-            core.info(`Existing PR updated: ${existingPr.html_url}`);
+            logLine(`Existing PR updated: ${existingPr.html_url}`);
             if (autoMerge) {
                 await tryAutoMerge(octokit, owner, repo, existingPr.number, existingPr.html_url);
             }
@@ -32838,7 +32839,7 @@ async function createPullRequest(token, repoPath, content, trustData, badge, aut
                 '*Automated PR -- merge to display your trust score in the README.*',
             ].join('\n'),
         });
-        core.info(`Pull request into ${baseBranch} created: ${pr.html_url}`);
+        logLine(`Pull request into ${baseBranch} created: ${pr.html_url}`);
         if (autoMerge) {
             await tryAutoMerge(octokit, owner, repo, pr.number, pr.html_url);
         }
@@ -32859,7 +32860,7 @@ async function tryAutoMerge(octokit, owner, repo, prNumber, prUrl) {
             pull_number: prNumber,
             merge_method: 'squash',
         });
-        core.info(`PR #${prNumber} merged automatically.`);
+        logLine(`PR #${prNumber} merged automatically.`);
     }
     catch (mergeError) {
         // Immediate merge failed -- try enabling GitHub auto-merge (requires the feature to be enabled on the repo)
@@ -32882,11 +32883,11 @@ async function tryAutoMerge(octokit, owner, repo, prNumber, prUrl) {
             }
           }
         }`, { pullRequestId: prData.node_id });
-            core.info(`Auto-merge enabled on PR #${prNumber}. It will merge once requirements are met.`);
+            logLine(`Auto-merge enabled on PR #${prNumber}. It will merge once requirements are met.`);
         }
         catch (autoMergeError) {
             const message = autoMergeError instanceof Error ? autoMergeError.message : String(autoMergeError);
-            core.info(`PR created but auto-merge not available (branch protection may require reviews). PR: ${prUrl} -- ${message}`);
+            logLine(`PR created but auto-merge not available (branch protection may require reviews). PR: ${prUrl} -- ${message}`);
         }
     }
 }
@@ -32921,7 +32922,7 @@ async function commitDirectly(token, repoPath, content, branch) {
             branch,
             sha: fileSha,
         });
-        core.info(`Changes committed directly to branch ${branch}.`);
+        logLine(`Changes committed directly to branch ${branch}.`);
     }
     catch (error) {
         // Rethrown, a refused write fails the run before run() sets any output
@@ -33475,11 +33476,13 @@ function updateBadge(content, badgeMarkdown, owner) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.TRUST_LEVELS = void 0;
 exports.encodeUrlComponent = encodeUrlComponent;
 exports.trustQuery = trustQuery;
 exports.trustLookupUrl = trustLookupUrl;
 exports.lookupTrust = lookupTrust;
 exports.fetchBadgeText = fetchBadgeText;
+const text_1 = __nccwpck_require__(8992);
 const version_1 = __nccwpck_require__(311);
 const DEFAULT_LOOKUP_OPTIONS = {
     attempts: 3,
@@ -33519,6 +33522,16 @@ const PROFILE_FIELDS = [
     ['trustScore', 'number'],
     ['trustLevel', 'string'],
 ];
+// The trust levels the README documents, the only ones a trust profile is accepted with. A level the
+// registry adds fails the run until it is added here and in the README.
+exports.TRUST_LEVELS = [
+    'discovered',
+    'scanned',
+    'claimed',
+    'verified',
+    'certified',
+    'blocked',
+];
 // The first reason a parsed answer is not a trust profile, or undefined when it is one.
 function notTrustProfileReason(body) {
     if (body === null) {
@@ -33539,17 +33552,18 @@ function notTrustProfileReason(body) {
             return `"${field}" is not a ${type}`;
         }
     }
+    const { trustLevel } = body;
+    if (!exports.TRUST_LEVELS.includes(trustLevel)) {
+        return `"trustLevel" is "${(0, text_1.quotable)(trustLevel)}"; accepted levels: ${exports.TRUST_LEVELS.join(', ')}`;
+    }
     return undefined;
 }
 // At most this many bytes of a failing answer's body are read for the registry's error text.
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 // At most this many characters of the registry's error text are quoted.
 const MAX_ERROR_TEXT_LENGTH = 300;
-// Control characters, and the bidirectional controls that change the order a log line reads in.
-const CONTROL_CHARACTERS = /[\p{Cc}\p{Bidi_Control}]/gu;
 // The registry's reason for a failing answer: the string "error" of a JSON body such as
-// {"error":"invalid source: ..."}, with control characters dropped, cut to MAX_ERROR_TEXT_LENGTH
-// characters. Undefined when the body cannot be read, is longer than MAX_ERROR_BODY_BYTES or
+// {"error":"invalid source: ..."}, on one line, cut to MAX_ERROR_TEXT_LENGTH characters. Undefined when the body cannot be read, is longer than MAX_ERROR_BODY_BYTES or
 // carries no such text, so the caller's message stays as it is.
 async function registryErrorText(response) {
     try {
@@ -33574,7 +33588,7 @@ async function registryErrorText(response) {
         if (typeof error !== 'string') {
             return undefined;
         }
-        const quoted = Array.from(error.replace(CONTROL_CHARACTERS, '').trim())
+        const quoted = Array.from((0, text_1.singleLine)(error).trim())
             .slice(0, MAX_ERROR_TEXT_LENGTH)
             .join('');
         return quoted || undefined;
@@ -33707,6 +33721,36 @@ async function fetchBadgeTextOnce(imageUrl, timeoutMs) {
         const message = error instanceof Error ? error.message : String(error);
         throw new TransientLookupError(`Failed to read the badge image at ${imageUrl}: ${message}`);
     }
+}
+
+
+/***/ }),
+
+/***/ 8992:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.singleLine = singleLine;
+exports.quotable = quotable;
+// Control characters, format characters (the bidirectional controls among them), and the line and
+// paragraph separators: the characters that end a log line, or change how it reads, without showing.
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+// At most this many characters of a refused value are quoted.
+const MAX_QUOTED_LENGTH = 80;
+/**
+ * The text on one line: without its control and format characters and its line and paragraph
+ * separators.
+ */
+function singleLine(text) {
+    return text.replace(HIDDEN_CHARACTERS, '');
+}
+/**
+ * Text from outside the action as an error message quotes it: on one line, cut to 80 characters.
+ */
+function quotable(text) {
+    return Array.from(singleLine(text)).slice(0, MAX_QUOTED_LENGTH).join('');
 }
 
 

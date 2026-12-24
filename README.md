@@ -47,7 +47,7 @@ For a package with a trust profile, the step writes a badge into your README. Be
 
 `<agent-id>` is the id the registry lookup returns for your package. When the lookup returns no agent id in UUID form, the image for a package name without `/` names the package instead: `https://api.oa2a.org/v1/trust/badge/<package-name>?source=<package-source>`. The badge links to the registry's JSON trust lookup for the package, the URL the action reads the trust score from, not to a web page.
 
-The action reads the package name from the first of `package.json`, `pyproject.toml`, `setup.py` and `setup.cfg` that names one. The lookup source stays `npm` whatever file the name came from, so a package on PyPI or GitHub sets `package-source`. Override either with:
+The action reads the package name from the first of `package.json`, `pyproject.toml`, `setup.py` and `setup.cfg` that names one. A manifest name that is not a one-line name of at most 214 characters is passed over, and the next file is tried. The lookup source stays `npm` whatever file the name came from, so a package on PyPI or GitHub sets `package-source`. Override either with:
 
 ```yaml
       - uses: opena2a-org/trust-badge-action@v1
@@ -91,9 +91,10 @@ A package with no trust profile does not fail the run: the README is left as it 
 
 - `registry-url` is not an `http` or `https` URL.
 - `create-pr` or `auto-merge` has a value other than `true`, `True`, `TRUE`, `false`, `False` or `FALSE`.
+- `package-name` is not a one-line name of at most 214 characters.
 - The registry gives no answer, a partial answer, a 429 or a 5xx on each of 3 tries.
 - The registry answers with another unexpected status, or with a body that is not JSON.
-- The registry answers with JSON that is not a trust profile (an object with `agentId`, `trustScore` and `trustLevel`).
+- The registry answers with JSON that is not a trust profile (an object with `agentId`, `trustScore` and `trustLevel`), or whose level is not one of the six: discovered, scanned, claimed, verified, certified or blocked.
 - The package name contains `/` (a scoped npm or `owner/repo` name) and the lookup returns no agent id in UUID form.
 - The badge image's score or level differs from the lookup's; each run prints both and fails until the registry's image agrees.
 - `readme-path` resolves outside the repository checkout, `GITHUB_WORKSPACE`.
