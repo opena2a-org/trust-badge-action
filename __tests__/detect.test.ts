@@ -223,4 +223,57 @@ describe('detectPackageName', () => {
     );
     expect(detectPackageName(tmpDir)).toBe('cfg-package');
   });
+
+  describe('a manifest name that is not a one-line name of at most 214 characters', () => {
+    const write = (file: string, content: string): void => fs.writeFileSync(path.join(tmpDir, file), content);
+
+    it.each([
+      ['a number', 42],
+      ['an array', ['my-agent']],
+      ['an object', { value: 'my-agent' }],
+      ['true', true],
+      ['null', null],
+      ['the empty string', ''],
+      ['whitespace only', '   '],
+      ['a string with a line break in it', 'my-agent\nnext'],
+      ['a string with a control character in it', 'my-\u0007agent'],
+      ['a string with a format character in it', 'my-\u202eagent'],
+      ['a string with a line separator in it', 'my-agent\u2028next'],
+      ['a string with a paragraph separator in it', 'my-agent\u2029next'],
+      ['a string of 215 characters', 'a'.repeat(215)],
+    ])('passes over a package.json whose name is %s', (_label, name) => {
+      write('package.json', JSON.stringify({ name }));
+      expect(detectPackageName(tmpDir)).toBeNull();
+
+      write('pyproject.toml', '[project]\nname = "python-name"\n');
+      expect(detectPackageName(tmpDir)).toBe('python-name');
+    });
+
+    it('returns a name of exactly 214 characters', () => {
+      const name = 'a'.repeat(214);
+      write('package.json', JSON.stringify({ name }));
+      expect(detectPackageName(tmpDir)).toBe(name);
+    });
+
+    it('passes over a setup.py whose quoted name runs over two lines', () => {
+      write('setup.py', 'setup(name="legacy\npackage", version="1.0")\n');
+      expect(detectPackageName(tmpDir)).toBeNull();
+
+      write('setup.cfg', '[metadata]\nname = cfg-package\n');
+      expect(detectPackageName(tmpDir)).toBe('cfg-package');
+    });
+
+    it.each([
+      ['pyproject.toml', (name: string) => `[project]\nname = "${name}"\n`],
+      ['setup.py', (name: string) => `setup(name="${name}")\n`],
+      ['setup.cfg', (name: string) => `[metadata]\nname = ${name}\n`],
+    ])('applies the same test to the name in %s', (file, content) => {
+      for (const name of ['my-\u0007agent', 'my-agent\u2028next', 'a'.repeat(215)]) {
+        write(file, content(name));
+        expect([name, detectPackageName(tmpDir)]).toEqual([name, null]);
+      }
+      write(file, content('a'.repeat(214)));
+      expect(detectPackageName(tmpDir)).toBe('a'.repeat(214));
+    });
+  });
 });

@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { run } from '../src/main';
-import { TrustLookupResponse } from '../src/registry';
+import { TRUST_LEVELS, TrustLookupResponse } from '../src/registry';
 
 const mockInputs: Record<string, string> = {};
 const mockOutputs: Record<string, string> = {};
@@ -602,6 +602,77 @@ describe('run', () => {
     expect(mockOutputs).toEqual({});
   });
 
+  // The text of every line core.info was called with
+  function infoLines(): string[] {
+    return (core.info as jest.Mock).mock.calls.map(([line]) => line);
+  }
+
+  it.each([
+    ['another word', 'trusted'],
+    ['a level in another letter case', 'Discovered'],
+    ['a text of several lines', 'discovered\nsecond line'],
+  ])('fails the run and changes nothing when the lookup returns %s as the level', async (_label, trustLevel) => {
+    mockLookup({ ...lookup, trustLevel });
+    mockInputs['create-pr'] = 'true';
+    process.env.GITHUB_TOKEN = 'test-token';
+    writeReadme('# My Project\n');
+
+    await run();
+
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+    expect(core.setFailed).toHaveBeenCalledWith(
+      `Action failed: Registry at https://api.oa2a.org returned status 200 with a JSON body that is not a trust profile: "trustLevel" is "${trustLevel.replace('\n', '')}"; accepted levels: discovered, scanned, claimed, verified, certified, blocked.`
+    );
+    expect(readReadme()).toBe('# My Project\n');
+    expect(mockOutputs).toEqual({});
+    expect(github.getOctokit).not.toHaveBeenCalled();
+    expect(mockOctokit.rest.pulls.create).not.toHaveBeenCalled();
+    expect(infoLines().filter((line) => line.includes(trustLevel) || /[\r\n]/.test(line))).toEqual([]);
+  });
+
+  it.each([
+    ['with a line break', 'my-agent\r\nnext', 'my-agentnext'],
+    ['with a control character', 'my-\u0007agent', 'my-agent'],
+    ['with a format character', 'my-\u202eagent', 'my-agent'],
+    ['with a line separator', 'my-agent\u2028next', 'my-agentnext'],
+    ['longer than 214 characters', 'a'.repeat(215), 'a'.repeat(80)],
+  ])('fails before any request, naming the input, on a package-name %s', async (_label, value, shown) => {
+    mockInputs['package-name'] = value;
+    writeReadme('# My Project\n');
+
+    await run();
+
+    expect(core.setFailed).toHaveBeenCalledTimes(1);
+    expect(core.setFailed).toHaveBeenCalledWith(
+      `Action failed: Input package-name is "${shown}"; accepted value: a one-line name of at most 214 characters, with no control or format character.`
+    );
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(readReadme()).toBe('# My Project\n');
+    expect(mockOutputs).toEqual({});
+    expect(infoLines().filter((line) => /[\r\n]/.test(line))).toEqual([]);
+  });
+
+  it('looks up a package-name of exactly 214 characters', async () => {
+    const name = 'a'.repeat(214);
+    mockInputs['package-name'] = name;
+    writeReadme('# My Project\n');
+
+    await run();
+
+    expect(core.setFailed).not.toHaveBeenCalled();
+    expect(core.info).toHaveBeenCalledWith(`Looking up trust profile for: ${name} (npm)`);
+  });
+
+  it('logs a package-source that holds a line break on one line', async () => {
+    mockInputs['package-source'] = 'npm\r\nnext\u2028line';
+    writeReadme('# My Project\n');
+
+    await run();
+
+    expect(core.info).toHaveBeenCalledWith('Looking up trust profile for: hackmyagent (npmnextline)');
+    expect(infoLines().filter((line) => /[\r\n]/.test(line))).toEqual([]);
+  });
+
   describe('outside a runner', () => {
     const originalActions = process.env.GITHUB_ACTIONS;
     const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
@@ -775,6 +846,7 @@ describe('run', () => {
       );
       const { body } = mockOctokit.rest.pulls.create.mock.calls[0][0];
       expect(body).toContain('| Trust Score | 21 |');
+      expect(body.split('\n')).toContain('| Trust Level | discovered |');
       expect(body).not.toContain('0.21666666666666667');
       expect(body).toContain(`| Profile | [View on Registry](${LINK_URL}) |`);
       expect(body).toContain('(https://github.com/opena2a-org/trust-badge-action)');
@@ -814,6 +886,20 @@ describe('run', () => {
       );
       expect(core.setFailed).not.toHaveBeenCalled();
       expect(mockOutputs.updated).toBe('true');
+    });
+
+    it("logs GitHub's error text for a refused auto-merge on one line", async () => {
+      mockOctokit.rest.pulls.merge.mockRejectedValue(new Error('Reviews required'));
+      mockOctokit.rest.pulls.get.mockResolvedValue({ data: { node_id: 'PR_node_456' } });
+      mockOctokit.graphql.mockRejectedValue(new Error('Auto-merge refused:\r\n - not enabled'));
+
+      await run();
+
+      expect(core.info).toHaveBeenCalledWith(
+        'PR created but auto-merge not available (branch protection may require reviews). PR: https://github.com/test-owner/test-repo/pull/42 -- Auto-merge refused: - not enabled'
+      );
+      const lines = (core.info as jest.Mock).mock.calls.map(([line]) => line);
+      expect(lines.filter((line) => /[\r\n]/.test(line))).toEqual([]);
     });
 
     it('fails the run, merges nothing and sets no outputs when GitHub refuses to open the pull request', async () => {
@@ -1047,6 +1133,35 @@ describe('the Failed Runs text', () => {
       }
     }
   );
+});
+
+describe('the Failed Runs text on the level and the package name', () => {
+  it('names the six levels and the limit on package-name', () => {
+    for (const [file, text] of failedRunsTexts()) {
+      const level = failedRunStatement(text, 'one of the six');
+      expect([file, TRUST_LEVELS.filter((word) => !level.includes(word))]).toEqual([file, []]);
+      const name = failedRunStatement(text, '`package-name` is not');
+      expect([file, name]).toEqual([file, expect.stringContaining('one-line name of at most 214 characters')]);
+      expect([file, name]).toEqual([file, expect.stringContaining('no outputs set')]);
+    }
+  });
+
+  it('quotes the messages the run fails with in docs/failed-runs.md', async () => {
+    const page = failedRunsTexts()[1][1];
+    writeReadme('# My Project\n');
+
+    mockInputs['package-name'] = 'my-agent\nnext';
+    await run();
+    mockInputs['package-name'] = 'hackmyagent';
+    mockLookup({ ...lookup, trustLevel: 'Verified' });
+    await run();
+
+    const messages = (core.setFailed as jest.Mock).mock.calls.map(([message]) => message);
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expect(page).toContain(`\`${message}\``);
+    }
+  });
 });
 
 describe('the PR mode text', () => {

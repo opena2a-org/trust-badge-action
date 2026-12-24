@@ -1,3 +1,4 @@
+import { quotable, singleLine } from './text';
 import { USER_AGENT } from './version';
 
 export interface TrustLookupResponse {
@@ -66,6 +67,17 @@ const PROFILE_FIELDS = [
   ['trustLevel', 'string'],
 ] as const;
 
+// The trust levels the README documents, the only ones a trust profile is accepted with. A level the
+// registry adds fails the run until it is added here and in the README.
+export const TRUST_LEVELS: readonly string[] = [
+  'discovered',
+  'scanned',
+  'claimed',
+  'verified',
+  'certified',
+  'blocked',
+];
+
 // The first reason a parsed answer is not a trust profile, or undefined when it is one.
 function notTrustProfileReason(body: unknown): string | undefined {
   if (body === null) {
@@ -86,6 +98,10 @@ function notTrustProfileReason(body: unknown): string | undefined {
       return `"${field}" is not a ${type}`;
     }
   }
+  const { trustLevel } = body as TrustLookupResponse;
+  if (!TRUST_LEVELS.includes(trustLevel)) {
+    return `"trustLevel" is "${quotable(trustLevel)}"; accepted levels: ${TRUST_LEVELS.join(', ')}`;
+  }
   return undefined;
 }
 
@@ -93,12 +109,9 @@ function notTrustProfileReason(body: unknown): string | undefined {
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 // At most this many characters of the registry's error text are quoted.
 const MAX_ERROR_TEXT_LENGTH = 300;
-// Control characters, and the bidirectional controls that change the order a log line reads in.
-const CONTROL_CHARACTERS = /[\p{Cc}\p{Bidi_Control}]/gu;
 
 // The registry's reason for a failing answer: the string "error" of a JSON body such as
-// {"error":"invalid source: ..."}, with control characters dropped, cut to MAX_ERROR_TEXT_LENGTH
-// characters. Undefined when the body cannot be read, is longer than MAX_ERROR_BODY_BYTES or
+// {"error":"invalid source: ..."}, on one line, cut to MAX_ERROR_TEXT_LENGTH characters. Undefined when the body cannot be read, is longer than MAX_ERROR_BODY_BYTES or
 // carries no such text, so the caller's message stays as it is.
 async function registryErrorText(response: Response): Promise<string | undefined> {
   try {
@@ -123,7 +136,7 @@ async function registryErrorText(response: Response): Promise<string | undefined
     if (typeof error !== 'string') {
       return undefined;
     }
-    const quoted = Array.from(error.replace(CONTROL_CHARACTERS, '').trim())
+    const quoted = Array.from(singleLine(error).trim())
       .slice(0, MAX_ERROR_TEXT_LENGTH)
       .join('');
     return quoted || undefined;

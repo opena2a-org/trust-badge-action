@@ -13,6 +13,8 @@ Each of these now fails the run, with no outputs set:
 - GitHub refuses the README commit or the pull request. The README is updated in the workspace only. 1.1.0 logged a warning and passed with `updated` set to `true`.
 - `create-pr` or `auto-merge` has a value other than `true`, `True`, `TRUE`, `false`, `False` or `FALSE`. 1.1.0 turned `create-pr` on only for `true` and `auto-merge` off only for `false`.
 - The lookup answers with JSON that is not a trust profile, an object with `agentId`, `trustScore` and `trustLevel`. 1.1.0 wrote a badge from an answer such as `{}`.
+- The lookup answers with a `trustLevel` that is not exactly one of `discovered`, `scanned`, `claimed`, `verified`, `certified` and `blocked`. This is strict on purpose: a level the registry adds later fails runs until the action and its README list it. 1.1.0 accepted any level.
+- `package-name` is not a one-line name of at most 214 characters, or holds a control or format character. The run fails before the lookup. 1.1.0 looked up any value.
 - The badge image's score or level differs from the lookup's: the action now fetches the image before writing it and reads its title, `Trust: <score> | <level>`.
 - The package name contains `/` and the lookup returns no agent id in UUID form, since the registry serves no badge image by name for such a package. 1.1.0 wrote the badge from the agent id the lookup returned.
 - `readme-path` resolves outside the workspace, `GITHUB_WORKSPACE`. 1.1.0 resolved it against the process working directory and wrote the file it named wherever it was.
@@ -33,6 +35,7 @@ Each of these now fails the run, with no outputs set:
 - Badge placement counts the HTML block that holds an `<h1>` to `<h6>` tag as a heading, as it does a markdown `#` heading.
 - In a README whose first line ends with CRLF, the lines the action adds end with CRLF.
 - The `pyproject.toml` name is the `name` key of the `[project]` table, or of `[tool.poetry]` when `[project]` has none, in single or double quotes or as a dotted key such as `project.name`. A `name` key in another table and a line inside a multi-line value are not read. 1.1.0 read the first line that set `name` to a double-quoted string.
+- A `package.json`, `pyproject.toml`, `setup.py` or `setup.cfg` name that is not a string, is blank, is longer than 214 characters, or holds a line break or another control or format character is passed over, and the next manifest is tried. 1.1.0 used the name as read.
 - The log line and the pull request body show the trust score from 0 to 100 with the fraction dropped, as the badge does. The `trust-score` output is still the lookup's score, from 0 to 1.
 - The registry requests send `opena2a-trust-badge-action/<version>` as `User-Agent`, with the version in `package.json`. 1.1.0 sent `opena2a-trust-badge-action/1.0`.
 - A `registry-url` that is not an `http` or `https` URL fails the run before the lookup, with an error that names the input. A `readme-path` that names a directory fails with an error that says so.

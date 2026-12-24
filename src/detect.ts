@@ -1,71 +1,66 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { singleLine } from './text';
+
+// The longest package name that is looked up, in characters. It is the longest name the npm registry
+// accepts, and the action holds a name from any other source to it as well.
+export const MAX_PACKAGE_NAME_LENGTH = 214;
+
+/**
+ * Whether a value from a manifest or an input is used as a package name: a string that is not
+ * empty or only whitespace, is at most MAX_PACKAGE_NAME_LENGTH characters long, and holds no
+ * control character, format character, line separator or paragraph separator.
+ */
+export function isPackageName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    Array.from(value).length <= MAX_PACKAGE_NAME_LENGTH &&
+    singleLine(value) === value
+  );
+}
+
+// The manifests a package name is read from, in the order they are tried, and how the name is read
+// from the text of each. What a reader returns is not yet known to be a name.
+const MANIFESTS: Array<[string, (content: string) => unknown]> = [
+  // npm
+  ['package.json', (content) => JSON.parse(content).name],
+  // Python - PEP 621
+  [
+    'pyproject.toml',
+    (content) => pyprojectTableName(content, 'project') ?? pyprojectTableName(content, 'tool.poetry'),
+  ],
+  // Python - legacy
+  ['setup.py', (content) => content.match(/name\s*=\s*['"]([^'"]+)['"]/)?.[1]],
+  // Python - setuptools declarative. The value runs to the end of its line, a line or paragraph
+  // separator included, so that a name holding one is passed over and not cut short.
+  ['setup.cfg', (content) => content.match(/^\s*name\s*=\s*([^\r\n]+)$/m)?.[1].trim()],
+];
 
 /**
  * Detect the package name from common manifest files in the given directory.
- * Checks package.json, pyproject.toml, setup.py, and setup.cfg.
+ * Checks package.json, pyproject.toml, setup.py, and setup.cfg. A manifest that cannot be read, or
+ * whose name isPackageName refuses, names no package, and the next one is tried.
  *
  * @param dir - The directory to search in (defaults to process.cwd())
  * @returns The detected package name, or null if none found.
  */
 export function detectPackageName(dir?: string): string | null {
   const baseDir = dir || process.cwd();
-
-  // Try package.json (npm)
-  const packageJsonPath = path.join(baseDir, 'package.json');
-  if (fs.existsSync(packageJsonPath)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
-      if (pkg.name) {
-        return pkg.name;
-      }
-    } catch {
-      // Malformed package.json -- skip
+  for (const [file, readName] of MANIFESTS) {
+    const manifestPath = path.join(baseDir, file);
+    if (!fs.existsSync(manifestPath)) {
+      continue;
     }
-  }
-
-  // Try pyproject.toml (Python - PEP 621)
-  const pyprojectPath = path.join(baseDir, 'pyproject.toml');
-  if (fs.existsSync(pyprojectPath)) {
     try {
-      const content = fs.readFileSync(pyprojectPath, 'utf-8');
-      const name = pyprojectTableName(content, 'project') ?? pyprojectTableName(content, 'tool.poetry');
-      if (name) {
+      const name = readName(fs.readFileSync(manifestPath, 'utf-8'));
+      if (isPackageName(name)) {
         return name;
       }
     } catch {
-      // Malformed pyproject.toml -- skip
+      // Malformed manifest -- skip
     }
   }
-
-  // Try setup.py (Python - legacy)
-  const setupPyPath = path.join(baseDir, 'setup.py');
-  if (fs.existsSync(setupPyPath)) {
-    try {
-      const content = fs.readFileSync(setupPyPath, 'utf-8');
-      const nameMatch = content.match(/name\s*=\s*['"]([^'"]+)['"]/);
-      if (nameMatch) {
-        return nameMatch[1];
-      }
-    } catch {
-      // Malformed setup.py -- skip
-    }
-  }
-
-  // Try setup.cfg (Python - setuptools declarative)
-  const setupCfgPath = path.join(baseDir, 'setup.cfg');
-  if (fs.existsSync(setupCfgPath)) {
-    try {
-      const content = fs.readFileSync(setupCfgPath, 'utf-8');
-      const nameMatch = content.match(/^\s*name\s*=\s*(.+)$/m);
-      if (nameMatch) {
-        return nameMatch[1].trim();
-      }
-    } catch {
-      // Malformed setup.cfg -- skip
-    }
-  }
-
   return null;
 }
 
